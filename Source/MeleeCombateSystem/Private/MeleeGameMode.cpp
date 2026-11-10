@@ -222,6 +222,27 @@ void AMeleeGameMode::AddSouls(int32 Amount)
 	CheckVictory();
 }
 
+int32 AMeleeGameMode::DepositSouls()
+{
+	if (bMatchOver)
+	{
+		return 0;
+	}
+
+	const int32 Offered = FMath::Min(SoulCount, FMath::Max(0, SoulsToWin - SealedSouls));
+	if (Offered <= 0)
+	{
+		return 0;
+	}
+
+	SoulCount -= Offered;
+	SealedSouls += Offered;
+
+	// The boss may already be dead: opening the seal then finishes the game
+	CheckVictory();
+	return Offered;
+}
+
 bool AMeleeGameMode::TryWin(APawn* Player)
 {
 	if (bMatchOver || !Player)
@@ -251,14 +272,14 @@ void AMeleeGameMode::BossDefeated()
 
 	if (!bMatchOver)
 	{
-		const FString Message = FString::Printf(TEXT("Boss defeated! Collect %d souls to win (%d / %d)"), SoulsToWin, SoulCount, SoulsToWin);
+		const FString Message = FString::Printf(TEXT("Boss defeated! Offer %d souls to the seal to win (%d / %d)"), SoulsToWin, SealedSouls, SoulsToWin);
 		UKismetSystemLibrary::PrintString(this, Message, true, false, FLinearColor::Yellow, 5.f);
 	}
 }
 
 void AMeleeGameMode::CheckVictory()
 {
-	if (!bMatchOver && bBossDefeated && SoulCount >= SoulsToWin)
+	if (!bMatchOver && bBossDefeated && IsSealOpen())
 	{
 		EndMatchWithVictory(GetWorld()->GetFirstPlayerController());
 	}

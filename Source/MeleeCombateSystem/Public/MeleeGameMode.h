@@ -31,8 +31,24 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Souls")
 	void AddSouls(int32 Amount);
 
+	// Souls the player is carrying (lost on death if not picked up again)
 	UFUNCTION(BlueprintPure, Category = "Souls")
 	int32 GetSoulCount() const { return SoulCount; }
+
+	// Souls already offered to the seal; these are safe and never lost
+	UFUNCTION(BlueprintPure, Category = "Seal")
+	int32 GetSealedSouls() const { return SealedSouls; }
+
+	// Souls the seal needs to open
+	UFUNCTION(BlueprintPure, Category = "Seal")
+	int32 GetSoulsToOpenSeal() const { return SoulsToWin; }
+
+	UFUNCTION(BlueprintPure, Category = "Seal")
+	bool IsSealOpen() const { return SealedSouls >= SoulsToWin; }
+
+	// Moves carried souls into the seal, only as many as it still needs. Returns how many were offered
+	UFUNCTION(BlueprintCallable, Category = "Seal")
+	int32 DepositSouls();
 
 	// The player walked back into the souls they dropped
 	void OnSoulDropCollected(ASoulDrop* Drop);
@@ -41,7 +57,7 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Match")
 	bool TryWin(APawn* Player);
 
-	// Call from the boss's death logic. The game is won once the boss is dead AND the player has SoulsToWin
+	// Call from the boss's death logic. The game is won once the boss is dead AND the seal is open
 	UFUNCTION(BlueprintCallable, Category = "Match")
 	void BossDefeated();
 
@@ -80,8 +96,13 @@ protected:
 	UPROPERTY(VisibleInstanceOnly, BlueprintReadOnly, Category = "Souls")
 	int32 SoulCount = 0;
 
+	// Souls the seal needs before it opens
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Match")
 	int32 SoulsToWin = 800;
+
+	// Lives in the GameMode, so offered souls survive death
+	UPROPERTY(VisibleInstanceOnly, BlueprintReadOnly, Category = "Seal")
+	int32 SealedSouls = 0;
 
 	// Spawned where the player dies, holding all their souls (can be a Blueprint child for looks)
 	UPROPERTY(EditDefaultsOnly, Category = "Souls")
@@ -128,7 +149,7 @@ private:
 	// Every pawn in the world that is an enemy or the boss
 	TArray<APawn*> GatherEnemies() const;
 
-	// Wins if both goals are met: boss dead and enough souls
+	// Wins if both goals are met: boss dead and seal open
 	void CheckVictory();
 
 	// Shows the victory screen and freezes the player

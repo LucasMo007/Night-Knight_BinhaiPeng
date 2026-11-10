@@ -5,6 +5,7 @@
 #include "Components/StaticMeshComponent.h"
 #include "Engine/StaticMesh.h"
 #include "GameFramework/Pawn.h"
+#include "TimerManager.h"
 #include "UObject/ConstructorHelpers.h"
 
 ASoulDrop::ASoulDrop()
@@ -42,11 +43,38 @@ void ASoulDrop::BeginPlay()
 	Trigger->OnComponentBeginOverlap.AddDynamic(this, &ASoulDrop::OnTriggerBegin);
 }
 
+void ASoulDrop::SetSouls(int32 Amount)
+{
+	Souls = Amount;
+	StartSouls = Amount;
+	StartGlowIntensity = Glow->Intensity;
+
+	GetWorldTimerManager().SetTimer(DecayTimer, this, &ASoulDrop::Decay, DecayInterval, true);
+}
+
+void ASoulDrop::Decay()
+{
+	const int32 Loss = FMath::Max(1, FMath::RoundToInt(StartSouls * DecayFraction));
+	Souls = FMath::Max(0, Souls - Loss);
+	OnDecayed(Souls);
+
+	if (Souls <= 0)
+	{
+		Destroy();
+		return;
+	}
+
+	// The orb dims and shrinks as the souls fade
+	const float Left = StartSouls > 0 ? float(Souls) / float(StartSouls) : 0.f;
+	Glow->SetIntensity(StartGlowIntensity * Left);
+	Orb->SetRelativeScale3D(FVector(FMath::Lerp(0.1f, 0.3f, Left)));
+}
+
 void ASoulDrop::OnTriggerBegin(UPrimitiveComponent* OverlappedComponent, AActor* OtherActor,
 	UPrimitiveComponent* OtherComp, int32 OtherBodyIndex, bool bFromSweep, const FHitResult& SweepResult)
 {
 	APawn* Player = Cast<APawn>(OtherActor);
-	if (!Player || !Player->IsPlayerControlled())
+	if (!Player || !Player->IsPlayerControlled() || Souls <= 0)
 	{
 		return;
 	}
@@ -55,5 +83,6 @@ void ASoulDrop::OnTriggerBegin(UPrimitiveComponent* OverlappedComponent, AActor*
 	{
 		GameMode->OnSoulDropCollected(this);
 	}
+	GetWorldTimerManager().ClearTimer(DecayTimer);
 	Destroy();
 }
