@@ -5,10 +5,19 @@
 #include "Components/SphereComponent.h"
 #include "Components/StaticMeshComponent.h"
 #include "GameFramework/Pawn.h"
+#include "GameFramework/PlayerController.h"
+#include "Kismet/GameplayStatics.h"
+#include "Sound/SoundBase.h"
+#include "UObject/ConstructorHelpers.h"
 
 ABonfire::ABonfire()
 {
 	PrimaryActorTick.bCanEverTick = false;
+
+	static ConstructorHelpers::FObjectFinder<USoundBase> Ignite(TEXT("/Game/Assets/Sounds/Abilities/SC_Ability_FireWavePowerup.SC_Ability_FireWavePowerup"));
+	static ConstructorHelpers::FObjectFinder<USoundBase> Heal(TEXT("/Game/Assets/Sounds/Character/SC_Character_Heal.SC_Character_Heal"));
+	LitSound = Ignite.Object;
+	RestSound = Heal.Object;
 
 	RootComponent = CreateDefaultSubobject<USceneComponent>(TEXT("Root"));
 
@@ -37,6 +46,24 @@ void ABonfire::BeginPlay()
 {
 	Super::BeginPlay();
 	Trigger->OnComponentBeginOverlap.AddDynamic(this, &ABonfire::OnTriggerBegin);
+	Trigger->OnComponentEndOverlap.AddDynamic(this, &ABonfire::OnTriggerEnd);
+}
+
+void ABonfire::OnTriggerEnd(UPrimitiveComponent* OverlappedComponent, AActor* OtherActor,
+	UPrimitiveComponent* OtherComp, int32 OtherBodyIndex)
+{
+	APawn* Player = Cast<APawn>(OtherActor);
+	if (!Player || !Player->IsPlayerControlled())
+	{
+		return;
+	}
+
+	// Walking away from the fire closes the level-up menu
+	AMeleeGameMode* GameMode = GetWorld()->GetAuthGameMode<AMeleeGameMode>();
+	if (GameMode)
+	{
+		GameMode->CloseUpgradeMenu();
+	}
 }
 
 void ABonfire::OnTriggerBegin(UPrimitiveComponent* OverlappedComponent, AActor* OtherActor,
@@ -52,10 +79,15 @@ void ABonfire::OnTriggerBegin(UPrimitiveComponent* OverlappedComponent, AActor* 
 	{
 		bLit = true;
 		FireLight->SetVisibility(true);
+		if (LitSound)
+		{
+			UGameplayStatics::PlaySound2D(this, LitSound);
+		}
 		OnLit(Player);
 	}
 
-	if (AMeleeGameMode* GameMode = GetWorld()->GetAuthGameMode<AMeleeGameMode>())
+	AMeleeGameMode* GameMode = GetWorld()->GetAuthGameMode<AMeleeGameMode>();
+	if (GameMode)
 	{
 		// Keep only yaw so the player spawns standing up
 		const FRotator Facing(0.f, RespawnPoint->GetComponentRotation().Yaw, 0.f);
@@ -66,4 +98,15 @@ void ABonfire::OnTriggerBegin(UPrimitiveComponent* OverlappedComponent, AActor* 
 	}
 
 	OnRested(Player);
+	if (RestSound)
+	{
+		UGameplayStatics::PlaySound2D(this, RestSound);
+	}
+
+	// Rest: full health with the bought levels, then the level-up menu
+	if (GameMode)
+	{
+		GameMode->ApplyUpgrades(Player, true);
+		GameMode->OpenUpgradeMenu(Cast<APlayerController>(Player->GetController()));
+	}
 }

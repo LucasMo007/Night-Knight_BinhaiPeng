@@ -7,6 +7,7 @@
 class USphereComponent;
 class UStaticMeshComponent;
 class UPointLightComponent;
+class USoundBase;
 
 // The souls left where the player died; walk into it to get them back.
 // The souls fade away over time, so the player has to hurry back.
@@ -50,6 +51,18 @@ protected:
 	// Share of the starting souls lost each step (0.1 = 10%, so gone after 10 steps)
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Souls|Decay", meta = (ClampMin = "0.01", ClampMax = "1"))
 	float DecayFraction = 0.1f;
+
+	// Played when the player takes the souls back
+	UPROPERTY(EditDefaultsOnly, Category = "Souls|Sound")
+	TObjectPtr<USoundBase> PickupSound;
+
+	// Soft sound on each fade step, heard only near the orb
+	UPROPERTY(EditDefaultsOnly, Category = "Souls|Sound")
+	TObjectPtr<USoundBase> DecaySound;
+
+	// How close the player must be to hear the fading
+	UPROPERTY(EditDefaultsOnly, Category = "Souls|Sound")
+	float DecayHearingRange = 2500.f;
 
 	// Called after each fade step; use it for a sound or effect in a Blueprint child
 	UFUNCTION(BlueprintImplementableEvent, Category = "Souls|Decay")

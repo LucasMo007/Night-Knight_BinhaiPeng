@@ -6,6 +6,9 @@
 
 class UUserWidget;
 class ASoulDrop;
+class UBonfireMenuWidget;
+class USoundBase;
+class UAudioComponent;
 
 // Base GameMode: bonfire checkpoints, the souls count and the win condition
 UCLASS()
@@ -67,6 +70,56 @@ public:
 	UFUNCTION(BlueprintPure, Category = "Match")
 	bool IsMatchOver() const { return bMatchOver; }
 
+	// --- Bonfire level-up: spend carried souls to get stronger ---
+
+	UFUNCTION(BlueprintCallable, Category = "Upgrade")
+	bool UpgradeAttack();
+
+	UFUNCTION(BlueprintCallable, Category = "Upgrade")
+	bool UpgradeHealth();
+
+	// Price of the next upgrade; rises with every level bought
+	UFUNCTION(BlueprintPure, Category = "Upgrade")
+	int32 GetUpgradeCost() const { return BaseUpgradeCost + UpgradeCostStep * (AttackLevel + HealthLevel); }
+
+	UFUNCTION(BlueprintPure, Category = "Upgrade")
+	int32 GetAttackLevel() const { return AttackLevel; }
+
+	UFUNCTION(BlueprintPure, Category = "Upgrade")
+	int32 GetHealthLevel() const { return HealthLevel; }
+
+	UFUNCTION(BlueprintPure, Category = "Upgrade")
+	int32 GetMaxUpgradeLevel() const { return MaxUpgradeLevel; }
+
+	UFUNCTION(BlueprintPure, Category = "Upgrade")
+	float GetAttackBonusPerLevel() const { return AttackBonusPerLevel; }
+
+	UFUNCTION(BlueprintPure, Category = "Upgrade")
+	float GetHealthBonusPerLevel() const { return HealthBonusPerLevel; }
+
+	// Writes the bought levels into the player's max health and sword damage
+	UFUNCTION(BlueprintCallable, Category = "Upgrade")
+	void ApplyUpgrades(APawn* Player, bool bRefillHealth);
+
+	void OpenUpgradeMenu(APlayerController* PC);
+
+	UFUNCTION(BlueprintCallable, Category = "Upgrade")
+	void CloseUpgradeMenu();
+
+	// Plays a 2D sound (UI, menu, events). Safe to call with nullptr
+	UFUNCTION(BlueprintCallable, Category = "Sound")
+	void PlayGameSound(USoundBase* Sound, float Volume = 1.f);
+
+	// Short click for menu buttons
+	void PlayClickSound() { PlayGameSound(ClickSound); }
+
+	// Loops the boss music until StopMusic
+	UFUNCTION(BlueprintCallable, Category = "Sound")
+	void StartBossMusic();
+
+	UFUNCTION(BlueprintCallable, Category = "Sound")
+	void StopMusic(float FadeOutSeconds = 2.f);
+
 	// Victory screen "Restart" button: reloads the current level from the start
 	UFUNCTION(BlueprintCallable, Category = "Match")
 	void RestartFromStart();
@@ -104,6 +157,81 @@ protected:
 	UPROPERTY(VisibleInstanceOnly, BlueprintReadOnly, Category = "Seal")
 	int32 SealedSouls = 0;
 
+	UPROPERTY(EditDefaultsOnly, Category = "Upgrade", meta = (ClampMin = "1"))
+	int32 MaxUpgradeLevel = 5;
+
+	UPROPERTY(EditDefaultsOnly, Category = "Upgrade")
+	int32 BaseUpgradeCost = 100;
+
+	UPROPERTY(EditDefaultsOnly, Category = "Upgrade")
+	int32 UpgradeCostStep = 50;
+
+	// 0.1 = +10% sword damage per level
+	UPROPERTY(EditDefaultsOnly, Category = "Upgrade")
+	float AttackBonusPerLevel = 0.1f;
+
+	UPROPERTY(EditDefaultsOnly, Category = "Upgrade")
+	float HealthBonusPerLevel = 15.f;
+
+	// Names of the Blueprint variables the upgrades change
+	UPROPERTY(EditDefaultsOnly, Category = "Upgrade|Variables")
+	FName MaxHealthVariable = TEXT("Maxhealth");
+
+	UPROPERTY(EditDefaultsOnly, Category = "Upgrade|Variables")
+	FName HealthVariable = TEXT("Health");
+
+	UPROPERTY(EditDefaultsOnly, Category = "Upgrade|Variables")
+	FName SwordDamageVariable = TEXT("SwordDamage");
+
+	UPROPERTY(VisibleInstanceOnly, BlueprintReadOnly, Category = "Upgrade")
+	int32 AttackLevel = 0;
+
+	// --- Sounds (defaults come from Content/Assets/Sounds; change them in BP_MeleeGameMode) ---
+
+	// Souls offered to the seal
+	UPROPERTY(EditDefaultsOnly, Category = "Sound")
+	TObjectPtr<USoundBase> DepositSound;
+
+	// The seal breaks open
+	UPROPERTY(EditDefaultsOnly, Category = "Sound")
+	TObjectPtr<USoundBase> SealOpenSound;
+
+	UPROPERTY(EditDefaultsOnly, Category = "Sound")
+	TObjectPtr<USoundBase> UpgradeSound;
+
+	// Not enough souls / max level
+	UPROPERTY(EditDefaultsOnly, Category = "Sound")
+	TObjectPtr<USoundBase> UpgradeFailSound;
+
+	UPROPERTY(EditDefaultsOnly, Category = "Sound")
+	TObjectPtr<USoundBase> ClickSound;
+
+	UPROPERTY(EditDefaultsOnly, Category = "Sound")
+	TObjectPtr<USoundBase> DeathSound;
+
+	UPROPERTY(EditDefaultsOnly, Category = "Sound")
+	TObjectPtr<USoundBase> BossDefeatedSound;
+
+	UPROPERTY(EditDefaultsOnly, Category = "Sound")
+	TObjectPtr<USoundBase> VictorySound;
+
+	// Starts when the seal opens (the boss room is behind it)
+	UPROPERTY(EditDefaultsOnly, Category = "Sound")
+	TObjectPtr<USoundBase> BossMusic;
+
+	// Plays in the level from the start, until the boss music takes over
+	UPROPERTY(EditDefaultsOnly, Category = "Sound")
+	TObjectPtr<USoundBase> ExplorationMusic;
+
+	UPROPERTY(EditDefaultsOnly, Category = "Sound", meta = (ClampMin = "0", ClampMax = "2"))
+	float ExplorationMusicVolume = 0.3f;
+
+	UPROPERTY(EditDefaultsOnly, Category = "Sound", meta = (ClampMin = "0", ClampMax = "2"))
+	float MusicVolume = 0.5f;
+
+	UPROPERTY(VisibleInstanceOnly, BlueprintReadOnly, Category = "Upgrade")
+	int32 HealthLevel = 0;
+
 	// Spawned where the player dies, holding all their souls (can be a Blueprint child for looks)
 	UPROPERTY(EditDefaultsOnly, Category = "Souls")
 	TSubclassOf<ASoulDrop> SoulDropClass;
@@ -137,6 +265,27 @@ private:
 	};
 
 	TArray<FEnemySpawnRecord> EnemyRecords;
+
+	UPROPERTY()
+	TObjectPtr<UBonfireMenuWidget> UpgradeMenu;
+
+	UPROPERTY()
+	TObjectPtr<UAudioComponent> MusicComponent;
+
+	bool bMusicWanted = false;
+
+	// Crossfades the music component to a new track
+	void PlayMusic(USoundBase* Track, float Volume);
+
+	// Starts the track again when it ends, so it loops even if the asset is not set to loop
+	UFUNCTION()
+	void OnMusicFinished();
+
+	// Pays for one upgrade from carried souls
+	bool SpendForUpgrade(int32 CurrentLevel);
+
+	// Asks the HUD to redraw the health bar after max health changed
+	void RefreshPlayerHUD(APawn* Player);
 
 	// Only one drop at a time: dying again before picking it up loses it
 	TWeakObjectPtr<ASoulDrop> ActiveSoulDrop;

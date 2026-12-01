@@ -1,5 +1,7 @@
 #include "MeleeGameMode.h"
 #include "SoulDrop.h"
+#include "BonfireMenuWidget.h"
+#include "TimerManager.h"
 #include "Blueprint/UserWidget.h"
 #include "EngineUtils.h"
 #include "Engine/BlueprintGeneratedClass.h"
@@ -8,14 +10,65 @@
 #include "GameFramework/PlayerController.h"
 #include "Kismet/KismetSystemLibrary.h"
 #include "Kismet/GameplayStatics.h"
+#include "Components/AudioComponent.h"
+#include "Sound/SoundBase.h"
+#include "UObject/ConstructorHelpers.h"
 
 AMeleeGameMode::AMeleeGameMode()
 {
 	SoulDropClass = ASoulDrop::StaticClass();
+
+	// Default sounds from the imported pack (Content/Assets/Sounds)
+	static ConstructorHelpers::FObjectFinder<USoundBase> Confirm(TEXT("/Game/Assets/Sounds/UI/A_UI_Box_Confirm.A_UI_Box_Confirm"));
+	static ConstructorHelpers::FObjectFinder<USoundBase> Stinger(TEXT("/Game/Assets/Sounds/Music/Stingers/A_Music_Stinger02_Cue.A_Music_Stinger02_Cue"));
+	static ConstructorHelpers::FObjectFinder<USoundBase> Powerup(TEXT("/Game/Assets/Sounds/Character/SC_Character_Powerup.SC_Character_Powerup"));
+	static ConstructorHelpers::FObjectFinder<USoundBase> Select02(TEXT("/Game/Assets/Sounds/UI/A_UI_Select02.A_UI_Select02"));
+	static ConstructorHelpers::FObjectFinder<USoundBase> Select01(TEXT("/Game/Assets/Sounds/UI/A_UI_Select01.A_UI_Select01"));
+	static ConstructorHelpers::FObjectFinder<USoundBase> GameOver(TEXT("/Game/Assets/Sounds/UI/A_UI_GameOver01.A_UI_GameOver01"));
+	static ConstructorHelpers::FObjectFinder<USoundBase> WaveEnd(TEXT("/Game/Assets/Sounds/UI/A_UI_WaveEnd.A_UI_WaveEnd"));
+	static ConstructorHelpers::FObjectFinder<USoundBase> BossTrack(TEXT("/Game/Assets/Sounds/Music/Ice_BossBattle01_Cue.Ice_BossBattle01_Cue"));
+
+	DepositSound = Confirm.Object;
+	SealOpenSound = Stinger.Object;
+	UpgradeSound = Powerup.Object;
+	UpgradeFailSound = Select02.Object;
+	ClickSound = Select01.Object;
+	DeathSound = GameOver.Object;
+	BossDefeatedSound = Stinger.Object;
+	VictorySound = WaveEnd.Object;
+	BossMusic = BossTrack.Object;
+
+	static ConstructorHelpers::FObjectFinder<USoundBase> ExploreTrack(TEXT("/Game/Assets/Sounds/Music/Dungeons_EndBossBattle.Dungeons_EndBossBattle"));
+	ExplorationMusic = ExploreTrack.Object;
 }
 
 namespace
 {
+	// Blueprint "Float" variables are doubles in UE5; this handles float, double and int
+	FNumericProperty* FindNumber(UClass* Class, FName Name)
+	{
+		return Class ? CastField<FNumericProperty>(Class->FindPropertyByName(Name)) : nullptr;
+	}
+
+	double GetNumber(const FNumericProperty* Prop, const UObject* Object)
+	{
+		const void* Value = Prop->ContainerPtrToValuePtr<void>(Object);
+		return Prop->IsFloatingPoint() ? Prop->GetFloatingPointPropertyValue(Value) : double(Prop->GetSignedIntPropertyValue(Value));
+	}
+
+	void SetNumber(const FNumericProperty* Prop, UObject* Object, double NewValue)
+	{
+		void* Value = Prop->ContainerPtrToValuePtr<void>(Object);
+		if (Prop->IsFloatingPoint())
+		{
+			Prop->SetFloatingPointPropertyValue(Value, NewValue);
+		}
+		else
+		{
+			Prop->SetIntPropertyValue(Value, int64(FMath::RoundToInt(NewValue)));
+		}
+	}
+
 	// Only the variables made in the enemy Blueprint that can be edited per instance (eye icon)
 	bool IsInstanceSetting(const FProperty* Prop)
 	{
@@ -29,6 +82,8 @@ namespace
 void AMeleeGameMode::BeginPlay()
 {
 	Super::BeginPlay();
+
+	PlayMusic(ExplorationMusic, ExplorationMusicVolume);
 
 	for (APawn* Enemy : GatherEnemies())
 	{
@@ -171,7 +226,20 @@ void AMeleeGameMode::RestartPlayer(AController* NewPlayer)
 	// Find out when this body dies so the souls can drop there
 	if (NewPlayer && NewPlayer->GetPawn())
 	{
-		NewPlayer->GetPawn()->OnDestroyed.AddUniqueDynamic(this, &AMeleeGameMode::OnPlayerPawnDestroyed);
+		APawn* Pawn = NewPlayer->GetPawn();
+		Pawn->OnDestroyed.AddUniqueDynamic(this, &AMeleeGameMode::OnPlayerPawnDestroyed);
+
+		// The new body starts with Blueprint defaults: give it the bought levels again.
+		// Next tick as well, in case the sword is spawned a moment later.
+		ApplyUpgrades(Pawn, true);
+		TWeakObjectPtr<APawn> WeakPawn = Pawn;
+		GetWorldTimerManager().SetTimerForNextTick(FTimerDelegate::CreateWeakLambda(this, [this, WeakPawn]()
+		{
+			if (WeakPawn.IsValid())
+			{
+				ApplyUpgrades(WeakPawn.Get(), true);
+			}
+		}));
 	}
 }
 
@@ -182,6 +250,9 @@ void AMeleeGameMode::OnPlayerPawnDestroyed(AActor* DestroyedActor)
 	{
 		return;
 	}
+
+	CloseUpgradeMenu();
+	PlayGameSound(DeathSound);
 
 	// Died again before getting them back: those souls are gone for good
 	if (ActiveSoulDrop.IsValid())
@@ -238,6 +309,24 @@ int32 AMeleeGameMode::DepositSouls()
 	SoulCount -= Offered;
 	SealedSouls += Offered;
 
+	if (IsSealOpen())
+	{
+		// The seal breaks: stinger now, boss music once it has rung out
+		PlayGameSound(SealOpenSound);
+		FTimerHandle MusicDelay;
+		GetWorldTimerManager().SetTimer(MusicDelay, FTimerDelegate::CreateWeakLambda(this, [this]()
+		{
+			if (!bMatchOver && !bBossDefeated)
+			{
+				StartBossMusic();
+			}
+		}), 3.f, false);
+	}
+	else
+	{
+		PlayGameSound(DepositSound);
+	}
+
 	// The boss may already be dead: opening the seal then finishes the game
 	CheckVictory();
 	return Offered;
@@ -268,6 +357,8 @@ void AMeleeGameMode::BossDefeated()
 	}
 
 	bBossDefeated = true;
+	StopMusic();
+	PlayGameSound(BossDefeatedSound);
 	CheckVictory();
 
 	if (!bMatchOver)
@@ -288,6 +379,8 @@ void AMeleeGameMode::CheckVictory()
 void AMeleeGameMode::EndMatchWithVictory(APlayerController* PC)
 {
 	bMatchOver = true;
+	StopMusic(1.f);
+	PlayGameSound(VictorySound);
 
 	if (PC)
 	{
@@ -317,6 +410,227 @@ void AMeleeGameMode::OnNotEnoughSouls_Implementation(int32 Current, int32 Needed
 {
 	const FString Message = FString::Printf(TEXT("Need %d souls to enter the church (%d / %d)"), Needed, Current, Needed);
 	UKismetSystemLibrary::PrintString(this, Message, true, false, FLinearColor::Red, 3.f);
+}
+
+bool AMeleeGameMode::SpendForUpgrade(int32 CurrentLevel)
+{
+	const int32 Cost = GetUpgradeCost();
+	if (bMatchOver || CurrentLevel >= MaxUpgradeLevel || SoulCount < Cost)
+	{
+		PlayGameSound(UpgradeFailSound);
+		return false;
+	}
+	SoulCount -= Cost;
+	PlayGameSound(UpgradeSound);
+	return true;
+}
+
+bool AMeleeGameMode::UpgradeAttack()
+{
+	if (!SpendForUpgrade(AttackLevel))
+	{
+		return false;
+	}
+	++AttackLevel;
+	if (APlayerController* PC = GetWorld()->GetFirstPlayerController())
+	{
+		ApplyUpgrades(PC->GetPawn(), false);
+	}
+	return true;
+}
+
+bool AMeleeGameMode::UpgradeHealth()
+{
+	if (!SpendForUpgrade(HealthLevel))
+	{
+		return false;
+	}
+	++HealthLevel;
+	if (APlayerController* PC = GetWorld()->GetFirstPlayerController())
+	{
+		ApplyUpgrades(PC->GetPawn(), true);
+	}
+	return true;
+}
+
+void AMeleeGameMode::ApplyUpgrades(APawn* Player, bool bRefillHealth)
+{
+	if (!IsValid(Player))
+	{
+		return;
+	}
+
+	UClass* PlayerClass = Player->GetClass();
+
+	// Max health = Blueprint default + bonus
+	if (HealthLevel > 0)
+	{
+		if (const FNumericProperty* MaxProp = FindNumber(PlayerClass, MaxHealthVariable))
+		{
+			const double NewMax = GetNumber(MaxProp, PlayerClass->GetDefaultObject()) + HealthBonusPerLevel * HealthLevel;
+			SetNumber(MaxProp, Player, NewMax);
+
+			if (const FNumericProperty* HealthProp = FindNumber(PlayerClass, HealthVariable))
+			{
+				const double Current = GetNumber(HealthProp, Player);
+				SetNumber(HealthProp, Player, bRefillHealth ? NewMax : FMath::Min(Current, NewMax));
+			}
+			RefreshPlayerHUD(Player);
+		}
+	}
+
+	// Sword damage = Blueprint default x (1 + bonus); finds the sword the player holds
+	if (AttackLevel > 0)
+	{
+		TArray<AActor*> Held;
+		Player->GetAttachedActors(Held, true, true);
+		for (TFieldIterator<FObjectProperty> PropIt(PlayerClass); PropIt; ++PropIt)
+		{
+			if (AActor* Actor = Cast<AActor>(PropIt->GetObjectPropertyValue_InContainer(Player)))
+			{
+				Held.AddUnique(Actor);
+			}
+		}
+
+		const double Multiplier = 1.0 + AttackBonusPerLevel * AttackLevel;
+		for (AActor* Actor : Held)
+		{
+			if (!IsValid(Actor) || Actor == Player)
+			{
+				continue;
+			}
+			if (const FNumericProperty* DamageProp = FindNumber(Actor->GetClass(), SwordDamageVariable))
+			{
+				SetNumber(DamageProp, Actor, GetNumber(DamageProp, Actor->GetClass()->GetDefaultObject()) * Multiplier);
+			}
+		}
+	}
+}
+
+void AMeleeGameMode::RefreshPlayerHUD(APawn* Player)
+{
+	// The character keeps its HUD in a "PlayerHUD" variable; the HUD has an UpdateHealthBar event
+	const FObjectProperty* HudProp = CastField<FObjectProperty>(Player->GetClass()->FindPropertyByName(TEXT("PlayerHUD")));
+	UObject* Hud = HudProp ? HudProp->GetObjectPropertyValue_InContainer(Player) : nullptr;
+	if (!IsValid(Hud))
+	{
+		return;
+	}
+	if (UFunction* Update = Hud->FindFunction(TEXT("UpdateHealthBar")))
+	{
+		if (Update->NumParms == 0)
+		{
+			Hud->ProcessEvent(Update, nullptr);
+		}
+	}
+}
+
+void AMeleeGameMode::OpenUpgradeMenu(APlayerController* PC)
+{
+	if (!PC || bMatchOver)
+	{
+		return;
+	}
+
+	if (!UpgradeMenu)
+	{
+		UpgradeMenu = CreateWidget<UBonfireMenuWidget>(PC, UBonfireMenuWidget::StaticClass());
+	}
+	if (!UpgradeMenu)
+	{
+		return;
+	}
+
+	UpgradeMenu->Refresh();
+	if (!UpgradeMenu->IsInViewport())
+	{
+		UpgradeMenu->AddToViewport(10);
+	}
+
+	// Mouse for the buttons; the player can still walk away to close it
+	FInputModeGameAndUI InputMode;
+	InputMode.SetHideCursorDuringCapture(false);
+	InputMode.SetLockMouseToViewportBehavior(EMouseLockMode::DoNotLock);
+	PC->SetInputMode(InputMode);
+	PC->bShowMouseCursor = true;
+}
+
+void AMeleeGameMode::CloseUpgradeMenu()
+{
+	if (!UpgradeMenu || !UpgradeMenu->IsInViewport())
+	{
+		return;
+	}
+
+	UpgradeMenu->RemoveFromParent();
+	if (APlayerController* PC = GetWorld()->GetFirstPlayerController())
+	{
+		PC->SetInputMode(FInputModeGameOnly());
+		PC->bShowMouseCursor = false;
+	}
+}
+
+void AMeleeGameMode::PlayGameSound(USoundBase* Sound, float Volume)
+{
+	if (Sound)
+	{
+		UGameplayStatics::PlaySound2D(this, Sound, Volume);
+	}
+}
+
+void AMeleeGameMode::StartBossMusic()
+{
+	PlayMusic(BossMusic, MusicVolume);
+}
+
+void AMeleeGameMode::PlayMusic(USoundBase* Track, float Volume)
+{
+	if (!Track)
+	{
+		return;
+	}
+	if (MusicComponent && MusicComponent->Sound == Track && MusicComponent->IsPlaying())
+	{
+		bMusicWanted = true;
+		return;
+	}
+	// Not wanted while switching, so stopping the old track does not restart it
+	bMusicWanted = false;
+	if (!MusicComponent)
+	{
+		MusicComponent = UGameplayStatics::CreateSound2D(this, Track, Volume, 1.f, 0.f, nullptr, false, false);
+		if (!MusicComponent)
+		{
+			return;
+		}
+		MusicComponent->OnAudioFinished.AddDynamic(this, &AMeleeGameMode::OnMusicFinished);
+	}
+	else
+	{
+		MusicComponent->Stop();
+		MusicComponent->SetSound(Track);
+	}
+	bMusicWanted = true;
+	// The fade level multiplies the volume, so fade up to 1 (full = Volume)
+	MusicComponent->SetVolumeMultiplier(Volume);
+	MusicComponent->FadeIn(1.5f, 1.f);
+}
+
+void AMeleeGameMode::StopMusic(float FadeOutSeconds)
+{
+	bMusicWanted = false;
+	if (MusicComponent && MusicComponent->IsPlaying())
+	{
+		MusicComponent->FadeOut(FadeOutSeconds, 0.f);
+	}
+}
+
+void AMeleeGameMode::OnMusicFinished()
+{
+	if (bMusicWanted && !bMatchOver && MusicComponent)
+	{
+		MusicComponent->Play();
+	}
 }
 
 void AMeleeGameMode::RestartFromStart()

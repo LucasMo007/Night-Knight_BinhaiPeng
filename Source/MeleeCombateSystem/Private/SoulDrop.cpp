@@ -6,6 +6,8 @@
 #include "Engine/StaticMesh.h"
 #include "GameFramework/Pawn.h"
 #include "TimerManager.h"
+#include "Kismet/GameplayStatics.h"
+#include "Sound/SoundBase.h"
 #include "UObject/ConstructorHelpers.h"
 
 ASoulDrop::ASoulDrop()
@@ -35,6 +37,11 @@ ASoulDrop::ASoulDrop()
 	Glow->SetIntensity(6000.f);
 	Glow->SetAttenuationRadius(500.f);
 	Glow->SetCastShadows(false);
+
+	static ConstructorHelpers::FObjectFinder<USoundBase> Heal(TEXT("/Game/Assets/Sounds/Character/SC_Character_Heal.SC_Character_Heal"));
+	static ConstructorHelpers::FObjectFinder<USoundBase> Hover(TEXT("/Game/Assets/Sounds/UI/A_UI_Hover.A_UI_Hover"));
+	PickupSound = Heal.Object;
+	DecaySound = Hover.Object;
 }
 
 void ASoulDrop::BeginPlay()
@@ -57,6 +64,20 @@ void ASoulDrop::Decay()
 	const int32 Loss = FMath::Max(1, FMath::RoundToInt(StartSouls * DecayFraction));
 	Souls = FMath::Max(0, Souls - Loss);
 	OnDecayed(Souls);
+
+	// Warn the player nearby that the souls are slipping away
+	if (DecaySound)
+	{
+		if (const APawn* Player = UGameplayStatics::GetPlayerPawn(this, 0))
+		{
+			const float Distance = FVector::Dist(Player->GetActorLocation(), GetActorLocation());
+			if (Distance <= DecayHearingRange)
+			{
+				const float Volume = FMath::GetMappedRangeValueClamped(FVector2D(0.f, DecayHearingRange), FVector2D(1.f, 0.2f), Distance);
+				UGameplayStatics::PlaySound2D(this, DecaySound, Volume);
+			}
+		}
+	}
 
 	if (Souls <= 0)
 	{
@@ -82,6 +103,10 @@ void ASoulDrop::OnTriggerBegin(UPrimitiveComponent* OverlappedComponent, AActor*
 	if (AMeleeGameMode* GameMode = GetWorld()->GetAuthGameMode<AMeleeGameMode>())
 	{
 		GameMode->OnSoulDropCollected(this);
+	}
+	if (PickupSound)
+	{
+		UGameplayStatics::PlaySound2D(this, PickupSound);
 	}
 	GetWorldTimerManager().ClearTimer(DecayTimer);
 	Destroy();
