@@ -37,7 +37,7 @@ LocalBuilds/
 # 庞大的第三方资产包与 4K 超大贴图（按需忽略，避免撑爆仓库）
 # ====================================
 # 陷阱资产包与其 4K 纹理
-Content/AssortmentOfTraps/
+# Content/AssortmentOfTraps/  (now uploaded: traps are used in the level)
 Content/traps/Meshes/spike-trap-01/textures/*4K*
 
 # 外部大型临时资产目录（如果有在本地备份，可选择忽略）
