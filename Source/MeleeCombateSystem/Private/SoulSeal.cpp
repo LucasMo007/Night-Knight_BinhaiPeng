@@ -3,6 +3,9 @@
 #include "Components/PointLightComponent.h"
 #include "Components/SphereComponent.h"
 #include "Components/StaticMeshComponent.h"
+#include "Components/TextRenderComponent.h"
+#include "Kismet/GameplayStatics.h"
+#include "Camera/PlayerCameraManager.h"
 #include "Engine/StaticMesh.h"
 #include "GameFramework/Pawn.h"
 #include "Kismet/KismetSystemLibrary.h"
@@ -10,7 +13,8 @@
 
 ASoulSeal::ASoulSeal()
 {
-	PrimaryActorTick.bCanEverTick = false;
+	PrimaryActorTick.bCanEverTick = true;
+	PrimaryActorTick.TickInterval = 0.05f;
 
 	Trigger = CreateDefaultSubobject<USphereComponent>(TEXT("Trigger"));
 	RootComponent = Trigger;
@@ -48,6 +52,19 @@ ASoulSeal::ASoulSeal()
 	Glow->SetIntensity(500.f);
 	Glow->SetAttenuationRadius(600.f);
 	Glow->SetCastShadows(false);
+
+	CountText = CreateDefaultSubobject<UTextRenderComponent>(TEXT("CountText"));
+	CountText->SetupAttachment(RootComponent);
+	CountText->SetRelativeLocation(FVector(0.f, 0.f, 230.f));
+	// Text reads from its +X side; turned around so it reads correctly in the editor view
+	CountText->SetRelativeRotation(FRotator(0.f, 180.f, 0.f));
+	CountText->SetHorizontalAlignment(EHTA_Center);
+	CountText->SetVerticalAlignment(EVRTA_TextCenter);
+	CountText->SetWorldSize(70.f);
+	CountText->SetTextRenderColor(FColor(80, 230, 255));
+	CountText->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+	CountText->SetCastShadow(false);
+	CountText->SetText(FText::FromString(TEXT("SOULS\n0 / 800")));
 }
 
 void ASoulSeal::BeginPlay()
@@ -58,6 +75,7 @@ void ASoulSeal::BeginPlay()
 	if (AMeleeGameMode* GameMode = GetWorld()->GetAuthGameMode<AMeleeGameMode>())
 	{
 		UpdateGlow(GameMode->GetSealedSouls(), GameMode->GetSoulsToOpenSeal());
+		UpdateText(GameMode->GetSealedSouls(), GameMode->GetSoulsToOpenSeal());
 		if (GameMode->IsSealOpen())
 		{
 			Open();
@@ -87,6 +105,7 @@ void ASoulSeal::OnTriggerBegin(UPrimitiveComponent* OverlappedComponent, AActor*
 	if (Offered > 0)
 	{
 		UpdateGlow(Total, Needed);
+		UpdateText(Total, Needed);
 		OnSoulsOffered(Offered, Total, Needed);
 	}
 
@@ -113,6 +132,7 @@ void ASoulSeal::Open()
 	bOpen = true;
 
 	Barrier->SetVisibility(false);
+	CountText->SetText(FText::FromString(TEXT("OPEN")));
 	Barrier->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 	OnSealOpened();
 }
@@ -122,4 +142,25 @@ void ASoulSeal::UpdateGlow(int32 Total, int32 Needed)
 	// Brighter the closer it is to opening
 	const float Progress = Needed > 0 ? FMath::Clamp(float(Total) / float(Needed), 0.f, 1.f) : 1.f;
 	Glow->SetIntensity(FMath::Lerp(500.f, 20000.f, Progress));
+}
+
+void ASoulSeal::UpdateText(int32 Total, int32 Needed)
+{
+	CountText->SetText(FText::FromString(FString::Printf(TEXT("SOULS\n%d / %d"), Total, Needed)));
+}
+
+void ASoulSeal::Tick(float DeltaSeconds)
+{
+	Super::Tick(DeltaSeconds);
+
+	// Turn the number toward the camera (yaw only) so it is always readable
+	if (APlayerCameraManager* Cam = UGameplayStatics::GetPlayerCameraManager(this, 0))
+	{
+		FVector ToCam = Cam->GetCameraLocation() - CountText->GetComponentLocation();
+		ToCam.Z = 0.f;
+		if (!ToCam.IsNearlyZero())
+		{
+			CountText->SetWorldRotation(ToCam.Rotation());
+		}
+	}
 }

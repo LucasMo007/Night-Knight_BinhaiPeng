@@ -7,6 +7,7 @@
 class USphereComponent;
 class UStaticMeshComponent;
 class UPointLightComponent;
+class UTextRenderComponent;
 
 // An altar that blocks a doorway. Walk up to it to offer the souls you carry.
 // Offered souls are safe; once it has enough, the barrier disappears.
@@ -38,6 +39,12 @@ protected:
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Seal")
 	TObjectPtr<UPointLightComponent> Glow;
 
+	// Big floating number above the pillar: souls offered / souls needed. Always turns to face the player
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Seal")
+	TObjectPtr<UTextRenderComponent> CountText;
+
+	virtual void Tick(float DeltaSeconds) override;
+
 	UPROPERTY(VisibleInstanceOnly, BlueprintReadOnly, Category = "Seal")
 	bool bOpen = false;
 
@@ -55,4 +62,5 @@ private:
 
 	void Open();
 	void UpdateGlow(int32 Total, int32 Needed);
+	void UpdateText(int32 Total, int32 Needed);
 };
