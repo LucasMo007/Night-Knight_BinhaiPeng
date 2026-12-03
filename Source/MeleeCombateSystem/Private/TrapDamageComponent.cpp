@@ -110,6 +110,8 @@ void UTrapDamageComponent::TryDamage(AActor* Target)
 	}
 	// Skip dead / unpossessed pawns (controller detached) to avoid BP errors after death
 	if (!Pawn->GetController()) return;
+	// Pawns with a "Trap Immune" component are tagged TrapImmune
+	if (Pawn->ActorHasTag(TEXT("TrapImmune"))) return;
 	const bool bIsPlayer = Pawn->IsPlayerControlled();
 	if (!bIsPlayer && !bDamageEnemies)
 	{

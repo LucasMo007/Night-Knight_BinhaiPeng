@@ -31,6 +31,36 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Enemies")
 	void ResetEnemies();
 
+	// Where an enemy started and the per-instance settings it had (patrol points etc.)
+	struct FEnemySpawnRecord
+	{
+		TSubclassOf<APawn> Class;
+		bool bIsBoss = false;
+		FTransform Transform;
+		TMap<FName, FString> Settings;
+
+		// Components added to this one placed enemy in the level (e.g. Assassin), rebuilt on respawn
+		struct FComponentRecord
+		{
+			TSubclassOf<UActorComponent> Class;
+			FName Name;
+			TMap<FName, FString> Settings;
+		};
+		TArray<FComponentRecord> InstanceComponents;
+	};
+
+	// Snapshot of an enemy as it is now (class, place, instance settings, added components)
+	FEnemySpawnRecord MakeEnemyRecord(APawn* Enemy) const;
+
+	// Spawns a fresh copy of a recorded enemy, with its AI and added components
+	APawn* SpawnEnemyFromRecord(const FEnemySpawnRecord& Record);
+
+	// Removes an enemy with its sword and AI controller
+	void DestroyEnemy(APawn* Enemy);
+
+	// Goes up by one every time ResetEnemies runs (lets delayed effects know the enemies were replaced)
+	int32 GetEnemyResetCount() const { return EnemyResetCount; }
+
 	UFUNCTION(BlueprintCallable, Category = "Souls")
 	void AddSouls(int32 Amount);
 
@@ -255,16 +285,8 @@ protected:
 	void OnVictory();
 
 private:
-	// Where an enemy started and the per-instance settings it had (patrol points etc.)
-	struct FEnemySpawnRecord
-	{
-		TSubclassOf<APawn> Class;
-		bool bIsBoss = false;
-		FTransform Transform;
-		TMap<FName, FString> Settings;
-	};
-
 	TArray<FEnemySpawnRecord> EnemyRecords;
+	int32 EnemyResetCount = 0;
 
 	UPROPERTY()
 	TObjectPtr<UBonfireMenuWidget> UpgradeMenu;
@@ -292,8 +314,6 @@ private:
 
 	UFUNCTION()
 	void OnPlayerPawnDestroyed(AActor* DestroyedActor);
-
-	void DestroyEnemy(APawn* Enemy);
 
 	// Every pawn in the world that is an enemy or the boss
 	TArray<APawn*> GatherEnemies() const;

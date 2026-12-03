@@ -134,6 +134,9 @@ private:
 	void DoShockwave();
 	float GetSmashImpactTime() const;
 
+	// Writes every boss attack to the Output Log (LogTemp "BossAttack:") with phase, health, distance and the attack pool
+	void LogAttack(const UAnimMontage* Montage) const;
+
 	UFUNCTION()
 	void OnMontageStarted(UAnimMontage* Montage);
 

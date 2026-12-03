@@ -1,6 +1,7 @@
 #include "MeleeGameMode.h"
 #include "SoulDrop.h"
 #include "BonfireMenuWidget.h"
+#include "CombatMemoryComponent.h"
 #include "TimerManager.h"
 #include "Blueprint/UserWidget.h"
 #include "EngineUtils.h"
@@ -11,6 +12,7 @@
 #include "Kismet/KismetSystemLibrary.h"
 #include "Kismet/GameplayStatics.h"
 #include "Components/AudioComponent.h"
+#include "Components/PrimitiveComponent.h"
 #include "Sound/SoundBase.h"
 #include "UObject/ConstructorHelpers.h"
 
@@ -77,6 +79,16 @@ namespace
 				| CPF_InstancedReference | CPF_ContainsInstancedReference)
 			&& Cast<UBlueprintGeneratedClass>(Prop->GetOwnerClass()) != nullptr;
 	}
+
+	// Keeps the skeleton fighting after an attack turns it away from the player
+	void AddCombatMemory(APawn* Enemy)
+	{
+		if (Enemy && !Enemy->FindComponentByClass<UCombatMemoryComponent>())
+		{
+			UCombatMemoryComponent* Memory = NewObject<UCombatMemoryComponent>(Enemy, TEXT("CombatMemory"));
+			Memory->RegisterComponent();
+		}
+	}
 }
 
 void AMeleeGameMode::BeginPlay()
@@ -87,23 +99,115 @@ void AMeleeGameMode::BeginPlay()
 
 	for (APawn* Enemy : GatherEnemies())
 	{
-		FEnemySpawnRecord Record;
-		Record.Class = Enemy->GetClass();
-		Record.bIsBoss = BossClass && Enemy->IsA(BossClass);
-		Record.Transform = Enemy->GetActorTransform();
-
-		for (TFieldIterator<FProperty> PropIt(Record.Class); PropIt; ++PropIt)
+		EnemyRecords.Add(MakeEnemyRecord(Enemy));
+		if (EnemyClass && Enemy->IsA(EnemyClass))
 		{
-			if (IsInstanceSetting(*PropIt))
+			AddCombatMemory(Enemy);
+		}
+	}
+}
+
+AMeleeGameMode::FEnemySpawnRecord AMeleeGameMode::MakeEnemyRecord(APawn* Enemy) const
+{
+	FEnemySpawnRecord Record;
+	if (!Enemy)
+	{
+		return Record;
+	}
+	Record.Class = Enemy->GetClass();
+	Record.bIsBoss = BossClass && Enemy->IsA(BossClass);
+	Record.Transform = Enemy->GetActorTransform();
+
+	for (TFieldIterator<FProperty> PropIt(Record.Class); PropIt; ++PropIt)
+	{
+		if (IsInstanceSetting(*PropIt))
+		{
+			FString Value;
+			PropIt->ExportTextItem_InContainer(Value, Enemy, nullptr, Enemy, PPF_None);
+			Record.Settings.Add(PropIt->GetFName(), Value);
+		}
+	}
+
+	// Components added only to this placed enemy (Details -> + Add), with their settings
+	TArray<UActorComponent*> Components;
+	Enemy->GetComponents(Components);
+	for (UActorComponent* Component : Components)
+	{
+		if (Component->CreationMethod != EComponentCreationMethod::Instance || Component->IsA<USceneComponent>())
+		{
+			continue;
+		}
+		FEnemySpawnRecord::FComponentRecord CompRecord;
+		CompRecord.Class = Component->GetClass();
+		CompRecord.Name = Component->GetFName();
+		for (TFieldIterator<FProperty> PropIt(Component->GetClass(), EFieldIteratorFlags::ExcludeSuper); PropIt; ++PropIt)
+		{
+			if (PropIt->HasAnyPropertyFlags(CPF_Edit) && !PropIt->HasAnyPropertyFlags(CPF_EditConst | CPF_Transient))
 			{
 				FString Value;
-				PropIt->ExportTextItem_InContainer(Value, Enemy, nullptr, Enemy, PPF_None);
-				Record.Settings.Add(PropIt->GetFName(), Value);
+				PropIt->ExportTextItem_InContainer(Value, Component, nullptr, Component, PPF_None);
+				CompRecord.Settings.Add(PropIt->GetFName(), Value);
 			}
 		}
-
-		EnemyRecords.Add(MoveTemp(Record));
+		Record.InstanceComponents.Add(MoveTemp(CompRecord));
 	}
+	return Record;
+}
+
+APawn* AMeleeGameMode::SpawnEnemyFromRecord(const FEnemySpawnRecord& Record)
+{
+	if (!Record.Class)
+	{
+		return nullptr;
+	}
+	APawn* Enemy = GetWorld()->SpawnActorDeferred<APawn>(Record.Class, Record.Transform, nullptr, nullptr,
+		ESpawnActorCollisionHandlingMethod::AdjustIfPossibleButAlwaysSpawn);
+	if (!Enemy)
+	{
+		return nullptr;
+	}
+
+	// Give the new enemy the same patrol points and settings as the one placed in the level
+	for (const TPair<FName, FString>& Setting : Record.Settings)
+	{
+		if (FProperty* Prop = Record.Class->FindPropertyByName(Setting.Key))
+		{
+			Prop->ImportText_InContainer(*Setting.Value, Enemy, Enemy, PPF_None);
+		}
+	}
+
+	Enemy->AutoPossessAI = EAutoPossessAI::PlacedInWorldOrSpawned;
+	Enemy->FinishSpawning(Record.Transform);
+
+	if (!Enemy->GetController())
+	{
+		Enemy->SpawnDefaultController();
+	}
+
+	// Give back the components that were added to the placed enemy (e.g. Assassin)
+	for (const FEnemySpawnRecord::FComponentRecord& CompRecord : Record.InstanceComponents)
+	{
+		if (!CompRecord.Class)
+		{
+			continue;
+		}
+		UActorComponent* Component = NewObject<UActorComponent>(Enemy, CompRecord.Class, CompRecord.Name);
+		for (const TPair<FName, FString>& Setting : CompRecord.Settings)
+		{
+			if (FProperty* Prop = CompRecord.Class->FindPropertyByName(Setting.Key))
+			{
+				Prop->ImportText_InContainer(*Setting.Value, Component, Component, PPF_None);
+			}
+		}
+		Component->CreationMethod = EComponentCreationMethod::Instance;
+		Enemy->AddInstanceComponent(Component);
+		Component->RegisterComponent();
+	}
+	if (EnemyClass && Enemy->IsA(EnemyClass))
+	{
+		AddCombatMemory(Enemy);
+	}
+	return Enemy;
 }
 
 TArray<APawn*> AMeleeGameMode::GatherEnemies() const
@@ -130,6 +234,8 @@ void AMeleeGameMode::ResetEnemies()
 		return;
 	}
 
+	++EnemyResetCount;
+
 	for (APawn* Enemy : GatherEnemies())
 	{
 		// Leave the beaten boss's body where it fell
@@ -147,29 +253,7 @@ void AMeleeGameMode::ResetEnemies()
 			continue;
 		}
 
-		APawn* Enemy = GetWorld()->SpawnActorDeferred<APawn>(Record.Class, Record.Transform, nullptr, nullptr,
-			ESpawnActorCollisionHandlingMethod::AdjustIfPossibleButAlwaysSpawn);
-		if (!Enemy)
-		{
-			continue;
-		}
-
-		// Give the new enemy the same patrol points and settings as the one placed in the level
-		for (const TPair<FName, FString>& Setting : Record.Settings)
-		{
-			if (FProperty* Prop = Record.Class->FindPropertyByName(Setting.Key))
-			{
-				Prop->ImportText_InContainer(*Setting.Value, Enemy, Enemy, PPF_None);
-			}
-		}
-
-		Enemy->AutoPossessAI = EAutoPossessAI::PlacedInWorldOrSpawned;
-		Enemy->FinishSpawning(Record.Transform);
-
-		if (!Enemy->GetController())
-		{
-			Enemy->SpawnDefaultController();
-		}
+		SpawnEnemyFromRecord(Record);
 	}
 }
 
@@ -192,6 +276,16 @@ void AMeleeGameMode::DestroyEnemy(APawn* Enemy)
 		{
 			Extra->Destroy();
 		}
+	}
+
+	// Removing the body ends its overlaps; BP_Skeleton's "End Overlap" then writes to the blackboard
+	// of a controller that is already gone ("Accessed None ... GetBlackboard"). Unhook those events first.
+	TArray<UPrimitiveComponent*> Parts;
+	Enemy->GetComponents<UPrimitiveComponent>(Parts);
+	for (UPrimitiveComponent* Part : Parts)
+	{
+		Part->OnComponentBeginOverlap.Clear();
+		Part->OnComponentEndOverlap.Clear();
 	}
 
 	AController* Controller = Enemy->GetController();

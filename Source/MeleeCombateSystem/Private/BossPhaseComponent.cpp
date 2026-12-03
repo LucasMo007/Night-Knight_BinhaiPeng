@@ -1,4 +1,5 @@
 #include "BossPhaseComponent.h"
+#include "CombatMemoryComponent.h"
 #include "Animation/AnimMontage.h"
 #include "Components/CapsuleComponent.h"
 #include "Components/SkeletalMeshComponent.h"
@@ -80,13 +81,64 @@ float UBossPhaseComponent::GetSmashImpactTime() const
 
 void UBossPhaseComponent::OnMontageStarted(UAnimMontage* Montage)
 {
-	if (!Montage || Montage != SmashMontage)
+	if (!Montage)
+	{
+		return;
+	}
+	LogAttack(Montage);
+	if (Montage != SmashMontage)
 	{
 		return;
 	}
 	const ACharacter* Boss = Cast<ACharacter>(GetOwner());
 	const float Rate = (Boss && Boss->GetMesh()) ? FMath::Max(0.1f, Boss->GetMesh()->GlobalAnimRateScale) : 1.f;
 	GetWorld()->GetTimerManager().SetTimer(ShockwaveTimer, this, &UBossPhaseComponent::DoShockwave, GetSmashImpactTime() / Rate, false);
+}
+
+void UBossPhaseComponent::LogAttack(const UAnimMontage* Montage) const
+{
+	const ACharacter* Boss = Cast<ACharacter>(GetOwner());
+	const ACharacter* Player = Cast<ACharacter>(UGameplayStatics::GetPlayerPawn(this, 0));
+	if (!Boss)
+	{
+		return;
+	}
+
+	// Health share, gap between the two bodies, and the attacks the boss could pick from right now
+	double Health = 0.0, MaxHealth = 0.0;
+	const bool bHasHealth = ReadNumber(HealthVariable, Health) && ReadNumber(MaxHealthVariable, MaxHealth) && MaxHealth > 0.0;
+	float Gap = -1.f;
+	if (Player)
+	{
+		const float Bodies = Boss->GetCapsuleComponent()->GetScaledCapsuleRadius() + Player->GetCapsuleComponent()->GetScaledCapsuleRadius();
+		Gap = FVector::Dist2D(Player->GetActorLocation(), Boss->GetActorLocation()) - Bodies;
+	}
+
+	FString Pool;
+	if (const FArrayProperty* ArrayProp = CastField<FArrayProperty>(Boss->GetClass()->FindPropertyByName(AttackListVariable)))
+	{
+		if (const FObjectProperty* Inner = CastField<FObjectProperty>(ArrayProp->Inner))
+		{
+			FScriptArrayHelper Helper(ArrayProp, ArrayProp->ContainerPtrToValuePtr<void>(Boss));
+			for (int32 i = 0; i < Helper.Num(); ++i)
+			{
+				const UObject* Entry = Inner->GetObjectPropertyValue(Helper.GetRawPtr(i));
+				Pool += (Pool.IsEmpty() ? TEXT("") : TEXT(", ")) + (Entry ? Entry->GetName() : FString(TEXT("None")));
+			}
+		}
+	}
+
+	const bool bCharge = Montage->GetName().Contains(TEXT("Charge"));
+	const FString Line = FString::Printf(TEXT("BossAttack: %s%s | phase %d | boss HP %s | gap to player %.0f cm (close < %.0f) | t=%.1fs | could pick: %s"),
+		*Montage->GetName(), bCharge ? TEXT("  <<< CHARGE") : TEXT(""), Phase,
+		bHasHealth ? *FString::Printf(TEXT("%.0f%%"), 100.0 * Health / MaxHealth) : TEXT("?"),
+		Gap, CloseGap, GetWorld()->GetTimeSeconds(), *Pool);
+	UE_LOG(LogTemp, Display, TEXT("%s"), *Line);
+
+	if (bShowDebug && bCharge)
+	{
+		UKismetSystemLibrary::PrintString(const_cast<UBossPhaseComponent*>(this), TEXT("Boss: CHARGE!"), true, false, FLinearColor(1.f, 0.3f, 0.1f), 2.f);
+	}
 }
 
 void UBossPhaseComponent::DoShockwave()
@@ -152,6 +204,10 @@ void UBossPhaseComponent::SpawnMinions()
 		{
 			Minion->SpawnDefaultController();
 		}
+		// Summoned skeletons go straight for the player and keep at it (also after a respawn)
+		UCombatMemoryComponent* Memory = NewObject<UCombatMemoryComponent>(Minion, TEXT("CombatMemory"));
+		Memory->bAlwaysHunt = true;
+		Memory->RegisterComponent();
 		if (ShockwaveEffect)
 		{
 			UGameplayStatics::SpawnEmitterAtLocation(this, ShockwaveEffect, Location);
