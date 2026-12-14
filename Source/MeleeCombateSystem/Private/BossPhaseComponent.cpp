@@ -208,6 +208,21 @@ void UBossPhaseComponent::SpawnMinions()
 		UCombatMemoryComponent* Memory = NewObject<UCombatMemoryComponent>(Minion, TEXT("CombatMemory"));
 		Memory->bAlwaysHunt = true;
 		Memory->RegisterComponent();
+
+		// The boss's own hammer ignores its minions: add each one to the "Enemy" ignore list
+		// on the boss's TraceComponent (the list is otherwise only filled once at BeginPlay)
+		for (UActorComponent* Comp : Boss->GetComponents())
+		{
+			const FArrayProperty* ArrayProp = Comp ? CastField<FArrayProperty>(Comp->GetClass()->FindPropertyByName(TEXT("Enemy"))) : nullptr;
+			const FObjectProperty* Inner = ArrayProp ? CastField<FObjectProperty>(ArrayProp->Inner) : nullptr;
+			if (Inner)
+			{
+				FScriptArrayHelper Helper(ArrayProp, ArrayProp->ContainerPtrToValuePtr<void>(Comp));
+				const int32 Index = Helper.AddValue();
+				Inner->SetObjectPropertyValue(Helper.GetRawPtr(Index), Minion);
+			}
+		}
+
 		if (ShockwaveEffect)
 		{
 			UGameplayStatics::SpawnEmitterAtLocation(this, ShockwaveEffect, Location);
